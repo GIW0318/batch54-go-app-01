@@ -356,8 +356,8 @@ func TestTransferOwnershipDemotesOldOwner(t *testing.T) {
 	if allowed, err := svc.CanPerform("sub-1", "bob", impl.ActionManageTarget); err != nil || !allowed {
 		t.Fatalf("new owner manage_target = %v/%v, want true nil", allowed, err)
 	}
-	if allowed, err := svc.CanPerform("sub-1", "alice", impl.ActionManageTarget); err != nil || allowed {
-		t.Fatalf("old owner manage_target = %v/%v, want false nil", allowed, err)
+	if allowed, err := svc.CanPerform("sub-1", "alice", impl.ActionManageTarget); allowed || !errors.Is(err, impl.ErrPermissionDenied) {
+		t.Fatalf("old owner manage_target = %v/%v, want false ErrPermissionDenied", allowed, err)
 	}
 	if allowed, err := svc.CanPerform("sub-1", "alice", impl.ActionEditFilter); err != nil || !allowed {
 		t.Fatalf("old owner edit_filter = %v/%v, want true nil", allowed, err)
@@ -391,11 +391,15 @@ func TestCanPerformRoleMatrix(t *testing.T) {
 	}
 	for _, tc := range cases {
 		allowed, err := svc.CanPerform("sub-1", tc.member, tc.action)
-		if err != nil {
-			t.Fatalf("CanPerform(%s,%s) failed: %v", tc.member, tc.action, err)
-		}
 		if allowed != tc.allowed {
 			t.Fatalf("CanPerform(%s,%s) = %v, want %v", tc.member, tc.action, allowed, tc.allowed)
+		}
+		if tc.allowed {
+			if err != nil {
+				t.Fatalf("CanPerform(%s,%s) allowed but returned error: %v", tc.member, tc.action, err)
+			}
+		} else if !errors.Is(err, impl.ErrPermissionDenied) {
+			t.Fatalf("CanPerform(%s,%s) error = %v, want ErrPermissionDenied", tc.member, tc.action, err)
 		}
 	}
 	if allowed, err := svc.CanPerform("sub-1", "nobody", impl.ActionReadSubscription); allowed || !errors.Is(err, impl.ErrNotMember) {
