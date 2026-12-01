@@ -44,3 +44,18 @@ Restore(data []byte) error
 ```bash
 go test ./...
 ```
+
+## 差额口径
+
+预算池始终满足：
+
+```text
+Total = Available + Leased + PendingReturn + Spent
+```
+
+- `Available`：尚可发放的额度。
+- `Leased`：已发放、仍在授予或花费中，且尚未召回的额度。
+- `PendingReturn`：已召回冻结、等待结算或到期回收的额度。
+- `Spent`：已结算或已到期回收后确认保留的已花额度。
+
+发放只做 `Available -> Leased`，预扣/入账不改变池面；结算和到期回收再按已扣凭证把额度拆到 `Spent` 与 `Available`，并把待扣凭证按未花退回。每次结算或回收后都按上式复核。
