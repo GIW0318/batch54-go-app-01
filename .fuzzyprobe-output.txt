@@ -1,0 +1,26 @@
+quote="beta" content="nothing left here" qlen=4
+  LEV best=0.2500 positions=[0 8 9 13] | DICE best=0.0000 pos=[0 1 2 3 4 5 6 7 8 9 10 11 12 13] | JACC best=0.0000 pos=[0 1 2 3 4 5 6 7 8 9 10 11 12 13]
+  word "nothing" lev=0.143 dice=0.000 jacc=0.000
+  word "left" lev=0.250 dice=0.000 jacc=0.000
+  word "here" lev=0.250 dice=0.000 jacc=0.000
+quote="alpha" content="alphe" qlen=5
+  LEV best=0.8000 positions=[0] | DICE best=0.7500 pos=[0] | JACC best=0.6000 pos=[0]
+  word "alphe" lev=0.800 dice=0.750 jacc=0.600
+quote="alpha" content="alphx" qlen=5
+  LEV best=0.8000 positions=[0] | DICE best=0.7500 pos=[0] | JACC best=0.6000 pos=[0]
+  word "alphx" lev=0.800 dice=0.750 jacc=0.600
+quote="payment" content="paymant" qlen=7
+  LEV best=0.8571 positions=[0] | DICE best=0.6667 pos=[0] | JACC best=0.5000 pos=[0]
+  word "paymant" lev=0.857 dice=0.667 jacc=0.500
+quote="beta" content="betu" qlen=4
+  LEV best=0.7500 positions=[0] | DICE best=0.6667 pos=[0] | JACC best=0.5000 pos=[0]
+  word "betu" lev=0.750 dice=0.667 jacc=0.500
+quote="beta" content="betu and betu" qlen=4
+  LEV best=0.7500 positions=[0 9] | DICE best=0.6667 pos=[0 8 9] | JACC best=0.5000 pos=[0 8 9]
+  word "betu" lev=0.750 dice=0.667 jacc=0.500
+  word "and" lev=0.000 dice=0.000 jacc=0.000
+  word "betu" lev=0.750 dice=0.667 jacc=0.500
+quote="payment terms" content="payment termx" qlen=13
+  LEV best=0.9231 positions=[0] | DICE best=0.9167 pos=[0] | JACC best=0.8462 pos=[0]
+  word "payment" lev=0.538 dice=0.667 jacc=0.500
+  word "termx" lev=0.308 dice=0.375 jacc=0.231
