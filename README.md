@@ -44,3 +44,16 @@ Restore(data []byte) error
 ```bash
 go test ./...
 ```
+
+## 撤稿与归档状态表
+
+| 当前状态 | 撤稿 `Withdraw` | 归档 `Archive` | 可改期 `Reschedule` | 快照读取 |
+| --- | --- | --- | --- | --- |
+| `draft` | 拒绝：`ErrStateConflict` | 拒绝：`ErrStateConflict` | 允许 | 无快照 |
+| `scheduled` | 允许，进入 `withdrawn` | 拒绝：`ErrStateConflict` | 允许 | 无快照 |
+| `pending` | 允许，进入 `withdrawn` | 拒绝：`ErrStateConflict` | 允许 | 无快照 |
+| `published` | 拒绝：`ErrAlreadyPublished` | 允许，进入 `archived` | 拒绝：`ErrStateConflict` | `PlanSnapshot(planID)` |
+| `withdrawn` | 拒绝：`ErrStateConflict` | 拒绝：`ErrStateConflict` | 拒绝：`ErrStateConflict` | 无快照 |
+| `archived` | 拒绝：`ErrStateConflict` | 拒绝：`ErrStateConflict` | 拒绝：`ErrStateConflict` | `PlanSnapshot(planID)` |
+
+归档只改变计划状态并记录 `ArchivedAt`，不会删除或改写发布快照。`PublishPlan.SnapshotID` 只是快照标识；归档后正文和锁定版本始终从 `PlanSnapshot(planID)` 返回的不可变 `PublishSnapshot` 读取。
