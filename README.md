@@ -46,4 +46,21 @@ cd batch54-go-app-job-01
 go test ./...
 ```
 
+## 实现收口与复跑
+
+- 图状态、代际历史、运行票据和快照均由同一把互斥锁保护；登记、加边、提交代际与传递失效在同一个临界区完成，`Snapshot` 不会导出半更新图。
+- 指纹相同的输出提交是幂等重复：不新增代际、不推进提交序号、不传播失效；指纹变化才追加单调代际，旧代际标记为 `superseded`，并遍历全部传递下游。
+- 运行票据保存 `RunID`、节点当前基础代际和全部直接上游的启动代际；提交结果校验运行标识与输入代际，变化时返回 `ErrGenerationChanged` 并重新排队。
+- 跳过节点保留原输出代际，多上游下游仍可按该代际满足输入；失败节点保留原因和原输出，并可直接重新启动。
+- 快照采用带结构与一致性校验的 JSON DTO；恢复先在临时对象上完整校验，成功后整体替换，损坏或语义不一致的载荷返回 `ErrBadSnapshot` 且不破坏当前图。
+
+交付记录位于 `artifacts/deliverables/`，可用以下命令复跑：
+
+```bash
+go run ./examples/delivery-records export
+go run ./examples/delivery-records invalidation
+go run ./examples/delivery-records duplicate
+go test ./... -count=1 -race
+```
+
 只使用 Go 标准库，`go build ./...`、`go vet ./...`、`gofmt -l .` 均须干净。
