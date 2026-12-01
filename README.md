@@ -51,3 +51,5 @@ Restore(data []byte) error
 ```bash
 go test ./...
 ```
+
+交付文档：`docs/realtime-channel-runbook.md`（发号、写帧、重连三条路径的接线说明，以及半帧与重置标记的排障口径）。
