@@ -515,6 +515,9 @@ func TestExportRestorePreservesWaves(t *testing.T) {
 	if assignment, ok := restored.OrderAssignment("o3"); !ok || assignment.WaveID != "w2" {
 		t.Fatalf("restored assignment o3 = %+v, %v", assignment, ok)
 	}
+	if _, err := restored.RecordPick("w1", "o1", 1); err != nil {
+		t.Fatalf("pick restored partial o1 failed: %v", err)
+	}
 	if _, err := restored.RecordPick("w1", "o2", 2); err != nil {
 		t.Fatalf("pick on restored wave failed: %v", err)
 	}
