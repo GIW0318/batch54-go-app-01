@@ -47,3 +47,26 @@ Restore(data []byte) error
 ```bash
 go test ./...
 ```
+
+## 逐行资格表：三层结论 × 水位版本
+
+模块只回答“能不能取消”，不负责取消动作，也没有退款、审批或关单接口。行级结论绑定订单当前交接水位版本：同一订单同一水位只保留一个判定版本，重复评估返回原结果；水位前进后旧判定立即置为 `invalidated` 并保留供审计，显式失效置为 `expired`，失效后再次评估生成新版本。
+
+| 行级状态 / 场景 | 判定条件 | 行结论（三层之一） | 与水位版本的对应关系 |
+| --- | --- | --- | --- |
+| 未交接 `not_handed` | 当前时刻 − 支付时刻 `PaidAt` ≤ `InterceptWindow`（未过窗） | 可取消 `cancellable` | 绑定订单当前水位 `Watermark`；同水位重复 `EvaluateOrder` 返回同一 `VerdictVersion` 与同一 `CreatedAt` |
+| 未交接 `not_handed` | 当前时刻 − `PaidAt` > `InterceptWindow`（已过拦截窗） | 需拦截 `intercept` | 同上；水位前进时旧版本随旧判定一起失效，下次读取按新水位重算 |
+| 已交接未揽收 `handed_not_picked` | 交接已发生，不再适用支付时效窗 | 需拦截 `intercept` | `OrderLine.Watermark` 记录该行最近一次交接更新时的订单水位；结论按订单水位聚合 |
+| 已揽收 `picked` | 包裹已被承运商揽收 | 需退货 `return` | 同口径，不因承运商不同而改变结论 |
+| 已签收 `delivered` | 包裹已签收 | 需退货 `return` | 同口径 |
+| 整单 `EvaluateOrder` | 逐行计算后汇总 `Cancellable / Intercept / Return` 三类数量 | 仅当 `Cancellable == 行数`（且拦截、退货为 0）时 `WholeCancellable=true`；只有一行可取消不得推导整单可取消或关单 | 一个订单水位对应一个当前判定版本；历史按版本从旧到新保留，超过 `MaxVerdictHistory` 淘汰最旧；`invalidated`/`expired` 版本只供审计，不参与后续动作 |
+| 备注①：水位边界读取 | `AdvanceWatermark` 的“水位前进 + 旧判定失效”与 `EvaluateOrder` 的“计算 + 版本落账”、`ExpireVerdict` 的失效在同一互斥临界区完成 | 判定与水位推进并发时，边界读取只能得到旧水位的完整判定或新水位的完整判定，不会读到半更新版本；返回的 `Lines` 始终是完整行集副本 | `seq` 必须严格大于当前水位，等于或小于当前值返回 `ErrWatermarkBackwards`；`GetVerdict` 返回最新一条记录（含 `invalidated`/`expired` 状态） |
+| 备注②：跨承运商水位口径 | 同一订单下不同 `carrierID` 的行（如 carrier-A、carrier-B）共用订单级水位 seq | 跨承运商行一律按订单水位统一计算三层结论，不按各承运商自有水位分别判定 | 行上的 `OrderLine.Watermark` 只是该行交接反馈落账时的订单水位快照；版本绑定与整单汇总一律以订单 `Watermark` / `VerdictVersion` 为准 |
+
+## 实现约束对照
+
+- 所有公开方法经同一把 `sync.Mutex` 串行化；返回的结构体与 `Lines` 切片均为深拷贝，调用方修改返回值不会污染台账。
+- 单行窗口锚定订单支付时刻 `PaidAt`（`RegisterOrder` 时按注入时钟 `SetNow` 记录），窗口边界按“未超过窗长即可取消”处理。
+- 行数硬上限 `MaxLinesPerOrder`、判定历史硬上限 `MaxVerdictHistory` 均为配置值；超限分别返回 `ErrLineLimit` 与淘汰最旧历史。
+- `Snapshot` 在锁内把订单、行状态、水位、判定历史与失效原因（`retire_reason`：`watermark_advanced` / `explicit_expire`）复制为纯 DTO 后序列化，不会看到半更新订单。
+- `Restore` 先完整解析并校验载荷（魔数、版本、枚举、唯一性、计数一致性），再在锁内整体替换台账；损坏载荷返回 `ErrBadSnapshot` 且不清空现有数据，恢复要么全成要么全不成。
