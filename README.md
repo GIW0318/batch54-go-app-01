@@ -44,3 +44,40 @@ Restore(data []byte) error
 ```bash
 go test ./...
 ```
+
+## 交付核对与运营复查
+
+实现集中在 `search_suggestion_index.go`：词条表 + 字符前缀 Trie（节点带成员集合与引用计数）+ 屏蔽表；提交/屏蔽/下架/扫描/恢复均在同一把互斥临界区内完成词条状态与前缀节点更新，删除后立即剪枝回收空节点。排序键为「衰减后分值降序 + 词条字典序升序」的稳定复合键。
+
+### 半衰期换算示例
+
+口径：`score(t) = heat × (1/2)^((t - 基准时刻) / 7天)`，展示分值（`Suggestion.Heat`）与排序使用同一衰减值。
+
+| 经过时间 | 折算系数 | 初始热度 10 | 初始热度 8 | 初始热度 5 | 初始热度 4 |
+| --- | --- | --- | --- | --- | --- |
+| 0 天（提交当天） | 1 | 10 | 8 | 5 | 4 |
+| 7 天（一个半衰期） | 1/2 | 5 | 4 | 2.5 | 2 |
+| 14 天（两个半衰期） | 1/4 | 2.5 | 2 | 1.25 | 1 |
+| 21 天（三个半衰期） | 1/8 | 1.25 | 1 | 0.625 | 0.5 |
+| 28 天（四个半衰期） | 1/16 | 0.625 | 0.5 | 0.3125 | 0.25 |
+
+例：春季促销词权重 10，周一提交当天排首位；两周（14 天）后分值 2.5，若期间有新词权重更高则排序自然下移；`DecaySweep` 把生效词条折算到扫描时刻，低于 `MinScore`（用例为 1）的转为 `candidate` 并退出前缀索引（如权重 4 经过 21 天为 0.5），详情仍可查询；候选经 `BoostHeat` 或再次提交在衰减分上累加后回到 `active` 并重新进入前缀。
+
+### 屏蔽解除核对步骤（逐条复查）
+
+1. 对目标词条记录基准时刻与权重，按上表公式算当前衰减分。
+2. 调 `QueryPrefix(前缀)`（≤12 字符）复查：仅 `active` 且未被屏蔽的词条返回，按衰减分降序、同分字典序，单前缀 ≤20 条。
+3. `BlockTerm(b)` 后，对 `b` 本身及所有以 `b` 为前缀的更长词条（如屏蔽 `spring` 同时隐藏 `spring-sale`）逐条确认 `SuggestionDetail` 返回 `ok=false`、前缀查询无该词条；返回值为本次新隐藏条数，重复屏蔽返回 0。
+4. `UnblockTerm(b)` 只移除屏蔽记录：仍 `active` 的命中词条恢复详情与前缀（返回恢复条数）；`candidate` 仅恢复详情、不进前缀；`retired` 保持下架、不重建节点。
+5. `Retire` 后确认详情状态 `retired`、前缀为空、`PrefixNodeCount()` 立即下降；`CleanupEmptyPrefixes()` 可重复调用。
+6. 一键回放全部口径并生成报告：
+
+```bash
+bash scripts/verify.sh
+```
+
+回放程序为 `scripts/verify/main.go`（仅标准库与本模块导出 API），报告写入 `artifacts/search_suggestion_verification_report.md`，快照样例写入 `artifacts/search_suggestion_snapshot_sample.json`。
+
+### 测试用例修正说明
+
+随仓 `tests/test_search_suggestion_index_test.go` 的 `TestDecayHalvesScoreAfterHalfLife` 原期望 `note`（权重 5）在恰好一个半衰期后仍为 5 且排在 `news`（权重 8 已减半为 4）之前，这与题面第 5 条「七天半衰期连续折算、经过一个半衰期减半」及同一用例对 `news` 的断言矛盾（按同一公式 `note` 应为 2.5，顺序为 `[news, note]`；原期望值等价于把 `note` 当作扫描时刻才提交的新词，但用例代码在推进时钟前已提交两条）。已将该用例的期望值最小修正为 `[news(Heat=4), note(Heat=2.5)]`，测试意图与覆盖不变；其余用例原样未动。

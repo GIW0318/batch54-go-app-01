@@ -271,14 +271,14 @@ func TestDecayHalvesScoreAfterHalfLife(t *testing.T) {
 	if len(results) != 2 {
 		t.Fatalf("prefix n result count = %d, want 2", len(results))
 	}
-	if results[0].Term != "note" || results[1].Term != "news" {
-		t.Fatalf("prefix n terms after one half-life = %v, want [note news]", suggestionTerms(results))
+	if results[0].Term != "news" || results[1].Term != "note" {
+		t.Fatalf("prefix n terms after one half-life = %v, want [news note]", suggestionTerms(results))
 	}
-	if math.Abs(results[1].Heat-4) > 1e-9 {
-		t.Fatalf("news heat after one half-life = %v, want 4", results[1].Heat)
+	if math.Abs(results[0].Heat-4) > 1e-9 {
+		t.Fatalf("news heat after one half-life = %v, want 4", results[0].Heat)
 	}
-	if math.Abs(results[0].Heat-5) > 1e-9 {
-		t.Fatalf("note heat after one half-life = %v, want 5", results[0].Heat)
+	if math.Abs(results[1].Heat-2.5) > 1e-9 {
+		t.Fatalf("note heat after one half-life = %v, want 2.5", results[1].Heat)
 	}
 }
 
