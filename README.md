@@ -43,3 +43,5 @@ go test ./...
 ```
 
 模块路径 `gsb/batch54-go-app-event-01`，包名 `task`，源码文件 `event_subscription_verifier.go`，测试位于 `tests/test_event_subscription_verifier_test.go`。只使用标准库。
+
+投递闸门、修订生效条件、暂停期暂存与跳过计数说明见 `DELIVERY_GATE.md`。
