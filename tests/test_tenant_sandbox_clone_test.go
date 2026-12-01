@@ -182,7 +182,12 @@ func TestMaskDomainRequiresSnapshotStage(t *testing.T) {
 	if _, err := c.MaskDomain("c-1", "crm"); !errors.Is(err, impl.ErrStateConflict) {
 		t.Fatalf("mask before snapshot error = %v, want ErrStateConflict", err)
 	}
-	maskingClone(t, c)
+	if _, err := c.AdvanceSnapshot("c-1"); err != nil {
+		t.Fatalf("first AdvanceSnapshot after early mask failed: %v", err)
+	}
+	if _, err := c.AdvanceSnapshot("c-1"); err != nil {
+		t.Fatalf("second AdvanceSnapshot after early mask failed: %v", err)
+	}
 	if _, err := c.MaskDomain("c-1", "erp"); !errors.Is(err, impl.ErrDomainNotFound) {
 		t.Fatalf("mask unknown domain error = %v, want ErrDomainNotFound", err)
 	}
