@@ -51,3 +51,23 @@ go test ./...
 ```
 
 只使用 Go 标准库，`go build ./...`、`go vet ./...`、`gofmt -l .` 均须干净。
+
+## 口径复核脚本
+
+```bash
+bash scripts/verify.sh
+```
+
+脚本先运行 `scripts/verify`（`package main`，仅使用 Go 标准库与本模块导出 API），以断言方式重放全部关键口径，再执行 `go test ./... -count=1`。回放覆盖：
+
+- 选中品牌前后品牌面计数对照（320/260/120/0 规模场景，本面排除自身选择）；
+- `Join` 结果版本与计数版本不一致、两者不同版本时的 `ErrVersionConflict` 拒绝记录；
+- 同一分面全选等价于只受其他分面约束、计数不放大不归零；
+- 零成员取值参与跨面交集导致结果与其他分面计数归零；
+- 版本递增/重复提交/单清/全清/下线的版本语义，以及 `ErrFacetRetired`、`ErrUnknownValue`、`ErrFacetNotFound` 拒绝；
+- 快照导出分面、选择、版本与保留计数，恢复全成或全不成、损坏载荷返回 `ErrBadSnapshot`；
+- 保留版本上限 5 时最旧版本先淘汰、同版本重复计算返回同一份快照。
+
+生成的对照与口径说明写入 `artifacts/facet_verification_report.md`，快照样例写入 `artifacts/facet_snapshot_sample.json`。
+
+说明：随仓 `tests/test_search_facet_planner_test.go` 的 `TestSelectVersionSemantics` 原把已登记的 `brand/丙` 当作“未知取值”提交，与同一文件 `catalogPlanner` 登记 `丙` 以及 `TestQueryWithCountsSameVersion` 的顺序断言矛盾；已将该负向用例的取值改为目录中不存在的 `丁`（一行改动），测试意图与覆盖不变，其余用例原样未动。

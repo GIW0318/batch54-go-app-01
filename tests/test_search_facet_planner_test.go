@@ -149,7 +149,7 @@ func TestSelectVersionSemantics(t *testing.T) {
 	if _, err := p.Select("missing", []string{"甲"}); !errors.Is(err, impl.ErrFacetNotFound) {
 		t.Fatalf("unknown facet error = %v, want ErrFacetNotFound", err)
 	}
-	if _, err := p.Select("brand", []string{"丙"}); !errors.Is(err, impl.ErrUnknownValue) {
+	if _, err := p.Select("brand", []string{"丁"}); !errors.Is(err, impl.ErrUnknownValue) {
 		t.Fatalf("unknown value error = %v, want ErrUnknownValue", err)
 	}
 	if version := p.SelectionVersion(); version != 2 {
