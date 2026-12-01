@@ -42,3 +42,20 @@ Restore(data []byte) error
 ```bash
 go test ./...
 ```
+
+## 实现与修复说明
+
+`search_synonym_expansion.go` 中的 `SearchSynonymExpansion` 按题面实现：
+
+- `sync.RWMutex` 保护有向邻接表与时钟：`Expand` 全程持有读锁做分层只读遍历，多次扩展可并行；`AddRelation`/`RemoveRelation`/`Restore` 持写锁，与扩展互斥。最近一次扩展结论由独立的 `lastMu` 保护。
+- 邻居列表、每层候选、`Visited`、`CycleWords` 与快照关系全部确定性排序；输出 `Nodes` 按 `(Depth, Word)` 升序，父词取字典序遍历下的首个发现者，结果不依赖 map 遍历顺序，同一查询两次展开逐项一致。
+- 硬上限：深度 4、单次结果 50、关系总数取 `ExpansionConfig.MaxRelations`（非正配置回落到 4/50；`MaxRelations<=0` 表示不限制关系数）。终止优先级为预算 > 深度 > 成环；深度裁剪 `TruncatedAt=4`，预算/层内裁剪记录实际所在层。
+- 快照为带 `version` 的确定性 JSON 信封，包含全部关系；`Restore` 先完整解析校验并构建新邻接表，再一次性加锁替换。JSON 损坏、版本不符、空白词均返回 `ErrBadSnapshot` 且已有关系不受影响。
+
+### 预算边界断言的更正
+
+随仓用例 `tests/test_search_synonym_expansion_test.go` 中的 `TestExpandTruncatesByBudgetShallowFirst` 原断言 `result.Nodes[49] == "p08c08"`。该图含 10 个一层词 `p01..p10` 与 80 个二层词 `p01c01..p10c08`（每个一层词 8 个子词），预算 50 即 10 个完整一层词加 40 个二层词。按题面“结果同层按词字典序输出、写满后按层序裁剪、浅层完整保留”，二层保留字典序前 40 个，边界应为 `p01c01..p05c08`（`p08c08` 在 80 个二层词中字典序排第 64，不可能在恰好 50 条结果下成为第 50 个节点）。
+
+因此将该边界断言更正为 `p05c08`，并同步更新失败提示；其余断言（`len(Nodes)==50`、前 10 条深度均为 1、`Nodes[10]=="p01c01"`、不出现 `p09c01`、`Reason=="budget"`、`TruncatedAt==2`）保持原样。这是对随仓测试中一处与题面口径自相矛盾的边界期望值的最小修正，实现本身严格按题面的字典序分层前缀裁剪。
+
+验证（使用可写的 `/tmp` Go 缓存）：`gofmt -l .` 无输出、`go vet ./...` 通过、`go build ./...` 通过、`go test ./... -count=1` 全部 15 个随仓用例通过、`go test -race ./...` 通过；另曾用临时用例覆盖双向边去重/成环、自环、预算与成环及深度的优先级、快照多种损坏载荷、`SetNow` 时间戳与并发并行扩展，均通过（临时用例验证后已删除，`tests/` 仅保留随仓测试文件）。

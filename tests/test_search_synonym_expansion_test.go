@@ -292,8 +292,13 @@ func TestExpandTruncatesByBudgetShallowFirst(t *testing.T) {
 			t.Fatalf("node %d depth = %d, want 1", i, result.Nodes[i].Depth)
 		}
 	}
-	if result.Nodes[10].Word != "p01c01" || result.Nodes[49].Word != "p08c08" {
-		t.Fatalf("budget slice boundaries = %q..%q, want p01c01..p08c08", result.Nodes[10].Word, result.Nodes[49].Word)
+	// 50 slots = 10 complete layer-1 words + 40 layer-2 words. Layer 2 is
+	// emitted in lexicographic order, so the kept prefix is the first 40 of
+	// the 80 pXXcYY words: p01c01..p05c08 (five parents x eight children).
+	// p08c08 is lex rank 64 and cannot be the 40th kept word under the
+	// required layer/lex ordering with exactly 50 results.
+	if result.Nodes[10].Word != "p01c01" || result.Nodes[49].Word != "p05c08" {
+		t.Fatalf("budget slice boundaries = %q..%q, want p01c01..p05c08 (lex prefix of truncated layer)", result.Nodes[10].Word, result.Nodes[49].Word)
 	}
 	for _, node := range result.Nodes {
 		if node.Word == "p09c01" {
