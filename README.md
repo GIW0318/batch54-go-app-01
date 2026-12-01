@@ -45,3 +45,19 @@ Restore(data []byte) error
 ```bash
 go test ./...
 ```
+
+## 序号与状态约定
+
+- **订阅**：`RegisterSubscription` 后处于 `current`，待生效指针（`PendingProposalID`/`PendingSequence`）为空；同一订阅同一时刻最多一个待生效提议。
+- **提议序号**：每个订阅独立从 1 开始递增，只有被受理的提议才占序号；被拒绝（校验失败、占位冲突、超限）的提议不落库、不占序号。提议经 `pending_confirm → scheduled → applied` 或 `pending_confirm/scheduled → withdrawn` 单向流转。
+- **待生效指针**：提议受理即记入订阅的待生效指针；`Schedule` 把订阅推进到 `change_scheduled`；`Withdraw` 与 `ApplyDue` 清空指针并把订阅放回 `current`。
+- **确认集**：客户确认与计费确认相互独立、各自记录确认时刻；同角色重复确认幂等（保留首次时刻）；`Schedule` 与 `ApplyDue` 都要求两者同时具备，确认集与方案切换在同一临界区提交。
+- **快照**：`Snapshot` 在锁内一次性导出订阅、提议、确认集、序号与待生效指针；`Restore` 先完整校验再整体替换，载荷损坏返回 `ErrBadSnapshot` 且不影响现有内容；恢复后已生效提议不会再次应用。
+
+## 复跑程序
+
+```bash
+go run ./examples/concurrent-propose       # 并发重复提议：只有一个进入待确认
+go run ./examples/schedule-withdraw-race   # 排期后生效与撤回相撞：只有一个结果
+go run ./examples/restart-apply            # 快照重启后再次到点：不重复应用
+```
