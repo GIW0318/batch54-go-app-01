@@ -42,3 +42,12 @@ RestorePlan(data []byte) error
 ```bash
 go test ./...
 ```
+
+## 时间轴样例
+
+`TIMELINE.md` 附周三容量评审的完整时间轴（提交、找空隙、填入被拒/成功、预留失败、释放、导出恢复），
+每个占位都可在 `artifacts/timeline-plan.json` 中对上时刻；可运行复现：
+
+```bash
+go run ./examples/timeline
+```
