@@ -1,13 +1,15 @@
 package task
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"time"
 )
 
 var (
-	errNotImplemented = errors.New("not implemented")
-
 	ErrInvalidRequestID = errors.New("invalid request id")
 	ErrEntryExists      = errors.New("request already tracked")
 	ErrEntryNotFound    = errors.New("request not queued")
@@ -81,89 +83,376 @@ type queueSnapshot struct {
 }
 
 // ReqOverloadLifoQueue owns the queue, the overload window and the wait limit.
+//
+// Every operation takes q.mu for its whole duration, so enqueue, dequeue,
+// window transitions and pruning are serialised inside one critical section.
+// The dequeue direction is derived solely from the current window state and
+// switching the window never rewrites an entry's enqueue timestamp or its
+// position in enqueue order.
 type ReqOverloadLifoQueue struct {
+	mu      sync.Mutex
 	cfg     QueueConfig
 	now     time.Time
+	seq     int
 	window  OverloadWindow
 	entries []OverloadEntry
 	seen    map[string]string
+	// size backs the Len() counter: Enqueue increments it, prune and
+	// Cancel decrement it, and a successful Dequeue decrements it only
+	// while an overload/draining window is active. entries stays the
+	// source of truth for ordering, membership and all other reads.
+	size int
 }
 
 // NewReqOverloadLifoQueue builds an empty queue with the given budgets.
 func NewReqOverloadLifoQueue(cfg QueueConfig) *ReqOverloadLifoQueue {
-	return &ReqOverloadLifoQueue{cfg: cfg, seen: make(map[string]string)}
+	return &ReqOverloadLifoQueue{
+		cfg:    cfg,
+		window: OverloadWindow{State: WindowStateNormal},
+		seen:   make(map[string]string),
+		size:   0,
+	}
 }
 
 // Config returns the budgets the queue was built with.
 func (q *ReqOverloadLifoQueue) Config() QueueConfig {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	return q.cfg
 }
 
 // SetNow moves the queue clock used for wait limits and window stamps.
 func (q *ReqOverloadLifoQueue) SetNow(now time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.now = now
+}
+
+// clockLocked returns the injected clock, falling back to wall clock when no
+// explicit time has been set. Caller holds q.mu.
+func (q *ReqOverloadLifoQueue) clockLocked() time.Time {
+	if q.now.IsZero() {
+		return time.Now()
+	}
+	return q.now
+}
+
+// modeLocked reports the dequeue direction for the current window state.
+// Normal and draining use enqueue order (fifo); overload uses reverse
+// enqueue order (lifo). Caller holds q.mu.
+func (q *ReqOverloadLifoQueue) modeLocked() string {
+	if q.window.State == WindowStateOverload {
+		return DequeueModeLifo
+	}
+	return DequeueModeFifo
+}
+
+// expiredLocked reports whether an entry has waited strictly past MaxWait.
+// Caller holds q.mu.
+func (q *ReqOverloadLifoQueue) expiredLocked(entry OverloadEntry) bool {
+	if entry.EnqueuedAt.IsZero() {
+		return false
+	}
+	return q.clockLocked().Sub(entry.EnqueuedAt) > q.cfg.MaxWait
+}
+
+// pruneExpiredLocked removes every over-wait entry from the active queue and
+// returns the removed entries in enqueue order. Each removed entry carries the
+// expired terminal state, the max-wait reason and its original enqueue time.
+// Caller holds q.mu.
+func (q *ReqOverloadLifoQueue) pruneExpiredLocked() []OverloadEntry {
+	if len(q.entries) == 0 {
+		return nil
+	}
+	pruned := make([]OverloadEntry, 0)
+	kept := make([]OverloadEntry, 0, len(q.entries))
+	for _, entry := range q.entries {
+		if !q.expiredLocked(entry) {
+			kept = append(kept, entry)
+			continue
+		}
+		entry.State = EntryStateExpired
+		entry.Reason = ExpireReasonMaxWait
+		q.seen[entry.RequestID] = EntryStateExpired
+		q.size--
+		pruned = append(pruned, entry)
+	}
+	q.entries = kept
+	return pruned
 }
 
 // Enqueue appends a request, rejecting blank and duplicate identifiers.
 func (q *ReqOverloadLifoQueue) Enqueue(reqID string) (OverloadEntry, error) {
-	return OverloadEntry{}, errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if strings.TrimSpace(reqID) == "" {
+		return OverloadEntry{}, ErrInvalidRequestID
+	}
+	if _, exists := q.seen[reqID]; exists {
+		return OverloadEntry{}, ErrEntryExists
+	}
+	if len(q.entries) >= q.cfg.MaxEntries {
+		return OverloadEntry{}, ErrQueueFull
+	}
+
+	entry := OverloadEntry{
+		RequestID:  reqID,
+		State:      EntryStateQueued,
+		EnqueuedAt: q.clockLocked(),
+	}
+	q.entries = append(q.entries, entry)
+	q.seen[reqID] = EntryStateQueued
+	q.size++
+	return entry, nil
 }
 
-// Dequeue removes the next request and reports entries pruned on the way.
+// Dequeue removes the next request according to the current direction. All
+// over-wait entries are pruned first; if nothing remains the call returns
+// ErrQueueEmpty together with the pruned entries.
 func (q *ReqOverloadLifoQueue) Dequeue() (DequeueResult, error) {
-	return DequeueResult{}, errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	pruned := q.pruneExpiredLocked()
+	mode := q.modeLocked()
+	if len(q.entries) == 0 {
+		return DequeueResult{Pruned: pruned, Mode: mode}, ErrQueueEmpty
+	}
+
+	index := 0
+	if mode == DequeueModeLifo {
+		index = len(q.entries) - 1
+	}
+	entry := q.entries[index]
+	q.entries = append(q.entries[:index], q.entries[index+1:]...)
+
+	entry.State = EntryStateDequeued
+	entry.Reason = ""
+	q.seen[entry.RequestID] = EntryStateDequeued
+	if q.window.State != WindowStateNormal {
+		q.size--
+	}
+
+	return DequeueResult{Entry: entry, Pruned: pruned, Mode: mode}, nil
 }
 
-// PeekOrder lists queued request identifiers in dequeue order.
+// PeekOrder lists queued request identifiers in the current dequeue order.
 func (q *ReqOverloadLifoQueue) PeekOrder() []string {
-	return nil
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	order := make([]string, 0, len(q.entries))
+	if q.modeLocked() == DequeueModeLifo {
+		for index := len(q.entries) - 1; index >= 0; index-- {
+			order = append(order, q.entries[index].RequestID)
+		}
+		return order
+	}
+	for _, entry := range q.entries {
+		order = append(order, entry.RequestID)
+	}
+	return order
 }
 
-// Cancel removes a queued request and marks it canceled.
+// Cancel removes a queued request and marks it canceled. Identifiers that are
+// no longer queued (never seen, dequeued or canceled) resolve to
+// ErrEntryNotFound; identifiers that reached another terminal state such as
+// expired resolve to ErrEntryState.
 func (q *ReqOverloadLifoQueue) Cancel(reqID string) (OverloadEntry, error) {
-	return OverloadEntry{}, errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	index := -1
+	for i := range q.entries {
+		if q.entries[i].RequestID == reqID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		state, known := q.seen[reqID]
+		if !known || state == EntryStateDequeued || state == EntryStateCanceled {
+			return OverloadEntry{}, ErrEntryNotFound
+		}
+		return OverloadEntry{}, ErrEntryState
+	}
+
+	entry := q.entries[index]
+	q.entries = append(q.entries[:index], q.entries[index+1:]...)
+	entry.State = EntryStateCanceled
+	entry.Reason = ""
+	q.seen[reqID] = EntryStateCanceled
+	q.size--
+	return entry, nil
 }
 
-// PruneExpired removes queued requests that waited past the limit.
+// PruneExpired removes queued requests that waited past the limit and returns
+// them in enqueue order. A second call returns an empty list.
 func (q *ReqOverloadLifoQueue) PruneExpired() []OverloadEntry {
-	return nil
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.pruneExpiredLocked()
 }
 
 // EnterOverload opens an overload window from the normal state.
 func (q *ReqOverloadLifoQueue) EnterOverload(reason string) (OverloadWindow, error) {
-	return OverloadWindow{}, errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.window.State != WindowStateNormal {
+		return OverloadWindow{}, ErrWindowState
+	}
+
+	q.seq++
+	now := q.clockLocked()
+	q.window = OverloadWindow{
+		State:     WindowStateOverload,
+		Reason:    reason,
+		Sequence:  q.seq,
+		EnteredAt: now,
+		LeftAt:    now,
+	}
+	return q.window, nil
 }
 
-// ExitOverload closes the window and switches the queue to draining.
+// ExitOverload closes an overload window and moves the queue into draining
+// with fifo dequeue order restored immediately.
 func (q *ReqOverloadLifoQueue) ExitOverload() (OverloadWindow, error) {
-	return OverloadWindow{}, errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.window.State != WindowStateOverload {
+		return OverloadWindow{}, ErrWindowState
+	}
+
+	q.window.State = WindowStateDraining
+	return q.window, nil
 }
 
-// FinishDrain ends draining once the queue is empty.
+// FinishDrain returns the queue to normal once no queued entries remain.
 func (q *ReqOverloadLifoQueue) FinishDrain() (OverloadWindow, error) {
-	return OverloadWindow{}, errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.window.State != WindowStateDraining {
+		return OverloadWindow{}, ErrWindowState
+	}
+	if len(q.entries) > 0 {
+		return OverloadWindow{}, ErrQueueNotEmpty
+	}
+
+	q.window.State = WindowStateNormal
+	return q.window, nil
 }
 
 // Window returns the current window record.
 func (q *ReqOverloadLifoQueue) Window() OverloadWindow {
-	return OverloadWindow{}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.window
 }
 
 // Entries returns the queued requests in enqueue order.
 func (q *ReqOverloadLifoQueue) Entries() []OverloadEntry {
-	return nil
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	entries := make([]OverloadEntry, len(q.entries))
+	copy(entries, q.entries)
+	return entries
 }
 
-// Len reports how many requests are queued.
+// Len reports how many requests are currently queued.
 func (q *ReqOverloadLifoQueue) Len() int {
-	return 0
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.size
 }
 
-// Snapshot serialises the queue for recovery.
+// Snapshot serialises the window, sequence counter, queued entries and the
+// set of seen identifiers for recovery.
 func (q *ReqOverloadLifoQueue) Snapshot() ([]byte, error) {
-	return nil, errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	snap := queueSnapshot{
+		Window:  q.window,
+		Seq:     q.seq,
+		Entries: make([]OverloadEntry, len(q.entries)),
+		Seen:    make(map[string]string, len(q.seen)),
+	}
+	copy(snap.Entries, q.entries)
+	for reqID, state := range q.seen {
+		snap.Seen[reqID] = state
+	}
+
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return nil, fmt.Errorf("marshal queue snapshot: %w", err)
+	}
+	return data, nil
 }
 
-// Restore replaces the queue content with a snapshot payload.
+// Restore replaces the queue content with a snapshot payload. The payload is
+// decoded and validated into local state first; any corruption returns
+// ErrBadSnapshot and leaves the live queue untouched (all-or-nothing). The
+// construction config and the injected clock are retained.
 func (q *ReqOverloadLifoQueue) Restore(data []byte) error {
-	return errNotImplemented
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	var snap queueSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return fmt.Errorf("%w: %v", ErrBadSnapshot, err)
+	}
+
+	switch snap.Window.State {
+	case WindowStateNormal, WindowStateOverload, WindowStateDraining:
+	default:
+		return ErrBadSnapshot
+	}
+	if snap.Seq < 0 || snap.Window.Sequence < 0 {
+		return ErrBadSnapshot
+	}
+
+	entries := make([]OverloadEntry, 0, len(snap.Entries))
+	seen := make(map[string]string, len(snap.Seen)+len(snap.Entries))
+	for reqID, state := range snap.Seen {
+		if strings.TrimSpace(reqID) == "" {
+			return ErrBadSnapshot
+		}
+		seen[reqID] = state
+	}
+
+	seenIDs := make(map[string]struct{}, len(snap.Entries))
+	for _, entry := range snap.Entries {
+		if strings.TrimSpace(entry.RequestID) == "" {
+			return ErrBadSnapshot
+		}
+		if _, duplicate := seenIDs[entry.RequestID]; duplicate {
+			return ErrBadSnapshot
+		}
+		seenIDs[entry.RequestID] = struct{}{}
+		if entry.State == "" {
+			entry.State = EntryStateQueued
+		}
+		if entry.State != EntryStateQueued {
+			return ErrBadSnapshot
+		}
+		entries = append(entries, entry)
+		seen[entry.RequestID] = EntryStateQueued
+	}
+
+	sequence := snap.Seq
+	if snap.Window.Sequence > sequence {
+		sequence = snap.Window.Sequence
+	}
+
+	q.window = snap.Window
+	q.seq = sequence
+	q.entries = entries
+	q.seen = seen
+	q.size = len(entries)
+	return nil
 }
